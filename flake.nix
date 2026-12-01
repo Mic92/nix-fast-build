@@ -5,9 +5,6 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable-small";
     flake-parts.url = "github:hercules-ci/flake-parts";
     flake-parts.inputs.nixpkgs-lib.follows = "nixpkgs";
-
-    treefmt-nix.url = "github:numtide/treefmt-nix";
-    treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
   };
 
   outputs =
@@ -64,7 +61,7 @@
                 # Building inputDerivation turns build-time deps into runtime
                 # references, so CI binary caches retain them.
                 closures = lib.mapAttrs' (n: drv: lib.nameValuePair "closure-${n}" drv.inputDerivation) (
-                  packages // devShells // { treefmt = config.treefmt.build.check inputs.self; }
+                  packages // devShells // { treefmt = config.checks.treefmt; }
                 );
                 # Flake inputs are fetched, not built, so caches miss them too.
                 # Same for bashInteractive, which nix develop fetches (all
