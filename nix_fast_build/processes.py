@@ -192,14 +192,35 @@ async def run_cachix_daemon(
     )
     proc = await asyncio.create_subprocess_exec(*cmd, stdout=sys.stderr.fileno())
     await exit_stack.enter_async_context(ensure_stop(proc, cmd))
-    while not sock_path.exists():
-        if proc.returncode is not None:
-            msg = (
-                f"cachix daemon exited with code {proc.returncode}"
-                " before creating its socket"
-            )
-            raise Error(msg)
-        await asyncio.sleep(0.1)
+    # With --remote the socket is created on the remote host, so wait there.
+    # sshd does not stop a remote command when the connection closes. The loop
+    # therefore reads a line before each check and exits when its stdin reaches
+    # EOF.
+    wait_cmd = maybe_remote(
+        [
+            "bash",
+            "-c",
+            'while read -r _; do [ -S "$1" ] && exit; done; exit 1',
+            "bash",
+            str(sock_path),
+        ],
+        opts,
+    )
+    waiter = await asyncio.create_subprocess_exec(*wait_cmd, stdin=subprocess.PIPE)
+    assert waiter.stdin is not None
+    async with ensure_stop(waiter, wait_cmd):
+        while waiter.returncode is None:
+            if proc.returncode is not None:
+                msg = (
+                    f"cachix daemon exited with code {proc.returncode}"
+                    " before creating its socket"
+                )
+                raise Error(msg)
+            waiter.stdin.write(b"\n")
+            await asyncio.sleep(0.1)
+    if waiter.returncode != 0:
+        msg = f"Waiting for the cachix socket failed: {waiter.returncode}"
+        raise Error(msg)
     try:
         yield sock_path
     finally:
