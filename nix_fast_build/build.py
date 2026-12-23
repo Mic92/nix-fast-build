@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import shlex
@@ -17,6 +18,23 @@ from .processes import ensure_stop
 from .renderer import BuildOutput, Renderer
 
 logger = logging.getLogger(__name__)
+
+
+def parse_built_outputs(stdout: bytes) -> dict[str, str]:
+    """Read the output paths that `nix build --json` printed.
+
+    The evaluation knows no path of a floating content-addressed output.
+    """
+    try:
+        entries = json.loads(stdout)
+    except ValueError:
+        return {}
+    outputs: dict[str, str] = {}
+    for entry in entries if isinstance(entries, list) else []:
+        found = entry.get("outputs") if isinstance(entry, dict) else None
+        if isinstance(found, dict):
+            outputs.update({k: v for k, v in found.items() if isinstance(v, str)})
+    return outputs
 
 
 @dataclass
@@ -56,7 +74,8 @@ class Build:
                         on_built=on_built,
                     )
                 )
-                rc = await proc.wait()
+                assert proc.stdout is not None
+                stdout, rc = await asyncio.gather(proc.stdout.read(), proc.wait())
             except BaseException:
                 # Cancellation/shutdown: drop silently, no verdict.
                 if renderer is not None and sink is not None:
@@ -65,6 +84,7 @@ class Build:
             if renderer is not None and sink is not None:
                 renderer.finish_build(sink, rc)
             if rc == 0:
+                self.outputs = {**parse_built_outputs(stdout), **self.outputs}
                 logger.debug(f"build {self.attr} succeeded")
                 return BuildResult(return_code=rc, log_output="")
             logger.warning(
@@ -181,6 +201,8 @@ async def nix_build(
     args += ["--log-format", "internal-json", "-v"]
     if opts.dry_run:
         args += ["--dry-run"]
+    else:
+        args += ["--json"]
     if opts.repair:
         args += ["--repair"]
     if opts.rebuild:
@@ -202,6 +224,7 @@ async def nix_build(
     # per-build sink, so concurrent builds never interleave mid-line.
     proc = await asyncio.create_subprocess_exec(
         *args,
+        stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         # 10MB buffer to accommodate for large lines
         limit=10485760,
