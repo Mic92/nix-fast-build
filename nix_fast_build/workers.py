@@ -139,15 +139,15 @@ async def run_builds(
                     log_output=build_result.log_output
                     if build_result.return_code != 0
                     else None,
-                    outputs=job.outputs or None,
+                    outputs=build.outputs or None,
                 )
             )
             if build_result.return_code != 0:
                 opts.signal_stop()
                 continue
-            if job.outputs:
+            if build.outputs:
                 for uq in upload_queues:
-                    uq.put_nowait(UploadItem(job.attr, list(job.outputs.values())))
+                    uq.put_nowait(UploadItem(job.attr, list(build.outputs.values())))
             for bq in build_queues:
                 bq.put_nowait(build)
 

@@ -42,3 +42,26 @@ def test_reports_built_intermediates(tmp_path: Path) -> None:
 
     assert asyncio.run(go()) == 0
     assert built == ["/nix/store/bbb-wheel.drv"]
+
+
+def test_takes_floating_outputs_from_the_build(tmp_path: Path) -> None:
+    fake_nix = tmp_path / "nix"
+    fake_nix.write_text(
+        "#!/usr/bin/env bash\n"
+        """echo '[{"drvPath":"/nix/store/ccc-hello.drv","""
+        """"outputs":{"out":"/nix/store/ddd-hello","dev":"/nix/store/eee-hello-dev"}}]'\n"""
+    )
+    fake_nix.chmod(0o755)
+
+    async def go() -> dict[str, str]:
+        build = Build("hello", "/nix/store/ccc-hello.drv", {})
+        async with AsyncExitStack() as stack:
+            await build.build(
+                stack, Options(nix_bin=[str(fake_nix)], build_gcroot_dir=tmp_path)
+            )
+        return build.outputs
+
+    assert asyncio.run(go()) == {
+        "out": "/nix/store/ddd-hello",
+        "dev": "/nix/store/eee-hello-dev",
+    }
