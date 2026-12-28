@@ -191,12 +191,16 @@ async def run_cachix_daemon(
         opts,
     )
     proc = await asyncio.create_subprocess_exec(*cmd, stdout=sys.stderr.fileno())
+    await exit_stack.enter_async_context(ensure_stop(proc, cmd))
+    while not sock_path.exists():
+        if proc.returncode is not None:
+            msg = (
+                f"cachix daemon exited with code {proc.returncode}"
+                " before creating its socket"
+            )
+            raise Error(msg)
+        await asyncio.sleep(0.1)
     try:
-        await exit_stack.enter_async_context(ensure_stop(proc, cmd))
-        while True:
-            if sock_path.exists():
-                break
-            await asyncio.sleep(0.1)
         yield sock_path
     finally:
         await run_cachix_daemon_stop(exit_stack, sock_path, opts)
