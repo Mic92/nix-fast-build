@@ -8,7 +8,7 @@ from asyncio import Queue
 from asyncio.subprocess import Process
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 from .log_format import ActivityStopped, ActivityType, LogParser
@@ -25,6 +25,7 @@ class BuildResult:
 
     return_code: int
     log_output: str
+    error_messages: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -74,11 +75,17 @@ class Build:
 
         # For the result file: prefer the log captured from the failed
         # build; fall back to nix log (e.g. all lines rotated out).
-        if sink is not None and sink.lines:
-            log_output = "\n".join(sink.lines)
+        if sink is not None and (sink.lines or sink.error_messages):
+            log_output = "\n".join(sink.failure_log())
+            error_messages = ["\n".join(lines) for _, lines in sink.error_messages]
         else:
             log_output = await self.get_build_log(opts)
-        return BuildResult(return_code=rc, log_output=log_output)
+            error_messages = []
+        return BuildResult(
+            return_code=rc,
+            log_output=log_output,
+            error_messages=error_messages,
+        )
 
     async def get_build_log(self, opts: Options) -> str:
         """Get build log using nix log command."""
