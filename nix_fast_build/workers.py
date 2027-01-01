@@ -139,6 +139,9 @@ async def run_builds(
                     log_output=build_result.log_output
                     if build_result.return_code != 0
                     else None,
+                    error_messages=build_result.error_messages
+                    if build_result.return_code != 0 and build_result.error_messages
+                    else None,
                     outputs=job.outputs or None,
                 )
             )

@@ -8,7 +8,7 @@ import pyte
 import pytest
 
 from nix_fast_build import tty_renderer
-from nix_fast_build.log_format import BuildLogLine
+from nix_fast_build.log_format import BuildLogLine, Message
 from nix_fast_build.renderer import BuildOutput
 from nix_fast_build.tty_renderer import (
     CSI,
@@ -542,3 +542,21 @@ def test_arrow_keys_navigate_not_escape() -> None:
     # Bare ESC still exits.
     r.feed_bytes(b"\x1b")
     assert r.mode is Mode.NORMAL
+
+
+def test_failure_extract_preserves_earlier_error_message() -> None:
+    r, out, _clock = make_renderer()
+    b = r.start_build("sys", DRV)
+    b.on_event(
+        Message(
+            level=0,
+            msg="error: Cannot build '/nix/store/a-dep.drv'.",
+            raw_msg=None,
+        )
+    )
+    feed(b, *(f"cc {i}" for i in range(tty_renderer.EXTRACT_LINES + 5)))
+    b.on_event(Message(level=0, msg="Reason: 1 dependency failed.", raw_msg=None))
+    r.finish_build(b, 1)
+    text = plain([out.getvalue()])
+    assert text.count("error: Cannot build '/nix/store/a-dep.drv'.") == 1
+    assert text.count("Reason: 1 dependency failed.") == 1

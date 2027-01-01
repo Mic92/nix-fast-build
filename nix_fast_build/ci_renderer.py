@@ -90,7 +90,14 @@ class CIRenderer:
         self.running.discard(build)
         duration = fmt_duration(build.elapsed())
         if build.streaming:
-            # Log already on screen; just print the verdict.
+            # Log already on screen; emit any earlier level-0 errors that
+            # occurred before live streaming started, then the verdict.
+            if rc != 0 and build.streamed_from is not None:
+                missed = build.missing_error_lines(
+                    build.streamed_from, whole_messages=True
+                )
+                if missed:
+                    self._print(*self._prefix_lines(build, missed))
             self._print(self._verdict_line(build, rc, duration))
             return
         if rc == 0:
@@ -112,20 +119,29 @@ class CIRenderer:
 
     def _emit_failure(self, build: BuildOutput, rc: int, duration: str) -> None:
         # The error is almost always at the end: keep the tail visible,
-        # fold the rest so multi-failure CI pages stay scrollable.
+        # fold the rest so multi-failure CI pages stay scrollable. Any
+        # earlier level-0 errors that were folded or rotated out stay
+        # unfolded so --keep-going dependency failures aren't hidden.
         dropped = ""
         if len(build.lines) == build.lines.maxlen:
             dropped = f" (oldest lines dropped, buffer={build.lines.maxlen})"
         lines = self._prefixed(build)
-        body = lines
         if self.fold and len(lines) > FAILURE_TAIL_LINES:
             head = lines[:-FAILURE_TAIL_LINES]
+            tail = lines[-FAILURE_TAIL_LINES:]
+            visible_from = build.total_lines - FAILURE_TAIL_LINES + 1
+            earlier = self._prefix_lines(build, build.missing_error_lines(visible_from))
             body = [
                 f"::group::earlier output ({len(head)} lines)",
                 *head,
                 "::endgroup::",
-                *lines[-FAILURE_TAIL_LINES:],
+                *earlier,
+                *tail,
             ]
+        else:
+            visible_from = build.total_lines - len(lines) + 1
+            earlier = self._prefix_lines(build, build.missing_error_lines(visible_from))
+            body = [*earlier, *lines]
         self._print(
             self._verdict_line(build, rc, duration) + dropped,
             *body,
@@ -135,9 +151,12 @@ class CIRenderer:
     def _prefix(self, build: BuildOutput) -> str:
         return self._sgr(DIM, f"{build.attr}>")
 
-    def _prefixed(self, build: BuildOutput) -> list[str]:
+    def _prefix_lines(self, build: BuildOutput, lines: list[str]) -> list[str]:
         prefix = self._prefix(build)
-        return [f"{prefix} {line}" for line in build.lines]
+        return [f"{prefix} {line}" for line in lines]
+
+    def _prefixed(self, build: BuildOutput) -> list[str]:
+        return self._prefix_lines(build, list(build.lines))
 
     def emit_live_line(self, build: BuildOutput, line: str) -> None:
         self._print(f"{self._prefix(build)} {line}")
@@ -194,4 +213,5 @@ class CIRenderer:
             )
             # From now on lines appear immediately; the final block is
             # skipped for this build (log already on screen).
+            b.streamed_from = b.total_lines - len(tail) + 1
             b.streaming = True

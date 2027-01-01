@@ -2,7 +2,7 @@
 
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from .log_format import (
@@ -43,8 +43,16 @@ class BuildOutput:
     started_at: float
     last_output_at: float
     lines: deque[str]
+    # Level-0 Nix error messages kept outside the ring buffer so sibling
+    # output under --keep-going cannot evict earlier dependency failures.
+    # Each entry stores (first_line_seq, sanitized_lines).
+    error_messages: deque[tuple[int, tuple[str, ...]]] = field(
+        default_factory=lambda: deque(maxlen=1_000)
+    )
     phase: str | None = None
     streaming: bool = False
+    # 1-based total_lines sequence where live streaming began on stall.
+    streamed_from: int | None = None
     # Total lines ever added; differs from len(lines) once the ring
     # buffer rotates. Lets followers track progress without indexing.
     total_lines: int = 0
@@ -57,10 +65,12 @@ class BuildOutput:
                 self.phase = phase
                 self._add_line(f"@ phase {phase}")
             case Message(level=level, msg=msg) if level <= 2:
-                # Warnings and errors; the final level-0 error message
-                # carries the failure reason and the nix log command.
-                for msg_line in msg.splitlines():
-                    self._add_line(sanitize_line(msg_line))
+                msg_lines = tuple(sanitize_line(line) for line in msg.splitlines())
+                start_seq = self.total_lines + 1
+                for line in msg_lines:
+                    self._add_line(line)
+                if level == 0 and msg_lines:
+                    self.error_messages.append((start_seq, msg_lines))
 
     def _add_line(self, line: str) -> None:
         self.last_output_at = self.renderer.clock()
@@ -68,6 +78,28 @@ class BuildOutput:
         self.total_lines += 1
         if self.streaming:
             self.renderer.emit_live_line(self, line)
+
+    def missing_error_lines(
+        self, visible_from: int, *, whole_messages: bool = False
+    ) -> list[str]:
+        """Return level-0 error lines emitted before 1-based sequence visible_from."""
+        out: list[str] = []
+        for start_seq, msg_lines in self.error_messages:
+            end_seq = start_seq + len(msg_lines) - 1
+            if end_seq < visible_from or (whole_messages and start_seq < visible_from):
+                out.extend(msg_lines)
+            elif start_seq < visible_from:
+                out.extend(msg_lines[: visible_from - start_seq])
+        return out
+
+    def failure_log(self, tail: int | None = None) -> list[str]:
+        """Return failure log lines, prepending any level-0 errors dropped
+        by buffer rotation or excluded by tail slicing."""
+        lines = list(self.lines)
+        if tail is not None and len(lines) > tail:
+            lines = lines[-tail:]
+        visible_from = self.total_lines - len(lines) + 1
+        return [*self.missing_error_lines(visible_from), *lines]
 
     def elapsed(self) -> float:
         return self.renderer.clock() - self.started_at

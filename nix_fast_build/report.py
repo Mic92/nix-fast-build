@@ -82,12 +82,21 @@ def format_failed_results(failed_results: dict[ResultType, list[Result]]) -> lis
         for result in failed_results[ResultType.BUILD]:
             lines.append(f"\n**{result.attr}** (duration: {result.duration:.2f}s)\n")
             if result.log_output:
-                # Truncate very long logs (keep last 100 lines)
+                # Truncate very long logs (keep last 100 lines), preserving
+                # earlier level-0 error messages that fell outside the tail.
                 log_lines = strip_ansi(result.log_output).strip().split("\n")
                 if len(log_lines) > 100:
+                    tail = log_lines[-100:]
+                    tail_text = "\n" + "\n".join(tail) + "\n"
+                    earlier_errors: list[str] = []
+                    for msg in result.error_messages or ():
+                        clean = strip_ansi(msg).strip()
+                        if clean and f"\n{clean}\n" not in tail_text:
+                            earlier_errors.extend(clean.split("\n"))
                     log_lines = [
+                        *earlier_errors,
                         "... (truncated, showing last 100 lines) ...",
-                        *log_lines[-100:],
+                        *tail,
                     ]
                 lines.append("\n<details>")
                 lines.append(f"<summary>Build Log ({len(log_lines)} lines)</summary>\n")

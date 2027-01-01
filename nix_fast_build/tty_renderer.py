@@ -287,7 +287,7 @@ class TTYRenderer:
             self.display.permanent(f"{stamp} {GREEN}✔ {build.attr}{RESET}  {duration}")
             return
         self.failed.append(build)
-        tail = list(build.lines)[-EXTRACT_LINES:]
+        tail = build.failure_log(tail=EXTRACT_LINES)
         self.display.permanent(
             f"{stamp} {RED}✘ {build.attr}{RESET}  {duration}  rc={rc}",
             f"{DIM}── error extract (full log: [f] or nix log {build.drv_path}) ──{RESET}",

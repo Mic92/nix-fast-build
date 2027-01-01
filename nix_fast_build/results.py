@@ -21,6 +21,7 @@ class Result:
     duration: float
     error: str | None
     log_output: str | None = None
+    error_messages: list[str] | None = None
     outputs: dict[str, str] | None = None
     drv_path: str | None = None
     cache_status: str | None = None

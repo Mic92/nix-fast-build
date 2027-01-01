@@ -213,3 +213,115 @@ def test_print_recovers_from_nonblocking_fd() -> None:
         reader.join()
         os.close(r_fd)
     assert b"pkg> boom" in b"".join(drained)
+
+
+def test_error_messages_survive_buffer_rotation() -> None:
+    renderer, out, _clock = make_renderer(buffer_lines=3)
+    b = renderer.start_build("sys", DRV)
+    b.on_event(
+        Message(
+            level=0,
+            msg="error: Cannot build '/nix/store/a-dep.drv'.\nReason: builder failed with exit code 1.",
+            raw_msg=None,
+        )
+    )
+    feed(b, "cc1", "cc2", "cc3", "cc4")
+    b.on_event(
+        Message(
+            level=0,
+            msg="error: Cannot build '/nix/store/b-sys.drv'.\nReason: 1 dependency failed.",
+            raw_msg=None,
+        )
+    )
+    renderer.finish_build(b, 1)
+    text = out.getvalue()
+    assert text.count("error: Cannot build '/nix/store/a-dep.drv'.") == 1
+    assert text.count("Reason: builder failed with exit code 1.") == 1
+    assert text.count("Reason: 1 dependency failed.") == 1
+    assert "sys> cc1" not in text
+    log = "\n".join(b.failure_log())
+    assert "error: Cannot build '/nix/store/a-dep.drv'." in log
+    assert "Reason: 1 dependency failed." in log
+
+
+def test_error_messages_survive_stall_streaming() -> None:
+    renderer, out, clock = make_renderer(stall_timeout=300, buffer_lines=10)
+    b = renderer.start_build("sys", DRV)
+    b.on_event(
+        Message(
+            level=0,
+            msg="error: Cannot build '/nix/store/a-dep.drv'.",
+            raw_msg=None,
+        )
+    )
+    feed(b, *(f"cc{i}" for i in range(15)))
+    clock.now += 301
+    renderer.heartbeat()
+    assert b.streaming
+    assert "a-dep.drv" not in out.getvalue()
+    b.on_event(
+        Message(
+            level=0,
+            msg="error: Cannot build '/nix/store/b-sys.drv'.\nReason: 1 dependency failed.",
+            raw_msg=None,
+        )
+    )
+    renderer.finish_build(b, 1)
+    text = out.getvalue()
+    assert text.count("sys> error: Cannot build '/nix/store/a-dep.drv'.") == 1
+    assert text.count("sys> error: Cannot build '/nix/store/b-sys.drv'.") == 1
+    assert text.index("a-dep.drv") < text.index("✘  sys failed")
+
+
+def test_folded_failure_keeps_earlier_errors_unfolded() -> None:
+    renderer, out, _clock = make_renderer(fold=True)
+    b = renderer.start_build("sys", DRV)
+    b.on_event(
+        Message(
+            level=0,
+            msg="error: Cannot build '/nix/store/a-dep.drv'.",
+            raw_msg=None,
+        )
+    )
+    feed(b, *(f"line {i}" for i in range(FAILURE_TAIL_LINES + 10)))
+    b.on_event(
+        Message(
+            level=0,
+            msg="Reason: 1 dependency failed.",
+            raw_msg=None,
+        )
+    )
+    renderer.finish_build(b, 1)
+    _head, _, tail = out.getvalue().partition("::endgroup::")
+    assert tail.count("sys> error: Cannot build '/nix/store/a-dep.drv'.") == 1
+    assert tail.count("sys> Reason: 1 dependency failed.") == 1
+
+
+def test_error_message_straddling_stall_boundary_emits_whole_block() -> None:
+    renderer, out, clock = make_renderer(stall_timeout=300)
+    b = renderer.start_build("sys", DRV)
+    b.on_event(
+        Message(
+            level=0,
+            msg=(
+                "error: Cannot build '/nix/store/a-dep.drv'.\n"
+                "Reason: builder failed with exit code 1.\n"
+                "> line 1\n"
+                "> line 2\n"
+                "> line 3\n"
+                "> line 4\n"
+                "For full logs, run: nix log /nix/store/a-dep.drv"
+            ),
+            raw_msg=None,
+        )
+    )
+    clock.now += 301
+    renderer.heartbeat()
+    assert b.streaming
+    feed(b, "still linking...")
+    renderer.finish_build(b, 1)
+    _before, _, after = out.getvalue().partition("sys> still linking...")
+    assert "sys> error: Cannot build '/nix/store/a-dep.drv'." in after
+    assert "sys> Reason: builder failed with exit code 1." in after
+    assert "sys> For full logs, run: nix log /nix/store/a-dep.drv" in after
+    assert after.index("For full logs") < after.index("✘  sys failed")
